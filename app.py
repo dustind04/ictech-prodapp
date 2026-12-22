@@ -507,7 +507,15 @@ def register_api_routes(app: Flask) -> None:
         # The build version rides along too: display pages reload
         # themselves when it changes, so a deploy reaches every open
         # TV within seconds — kiosks never run yesterday's page.
+        # Stage zone: the Admin → Stage photo with everyone on their
+        # spot (built-in outline + positions when no photo is set up).
+        layout = stageplot.stage_layout(db, app.config["PHOTO_DIR"])
+        stage = {"url": layout["url"] if layout else None,
+                 "ratio": layout["ratio"] if layout else 0.62,
+                 "markers": [{k: m.get(k) for k in ("x", "y", "name", "photo_url", "ring")}
+                             for m in _stageview_markers(db, layout)]}
         return jsonify({"slots": rows, "leader": _current_leader(db),
+                        "stage": stage,
                         "console": console.state(),
                         "mixers": mixers,
                         "version": os.environ.get("ICTECH_VERSION", "unknown"),
