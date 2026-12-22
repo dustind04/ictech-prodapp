@@ -1049,6 +1049,22 @@ def register_admin_routes(app: Flask) -> None:
         flash("Planning Center settings saved.", "success")
         return redirect(url_for("admin_import"))
 
+    @app.route("/admin/pco/override", methods=["POST"])
+    def admin_pco_override():
+        """Pin which Planning Center plan drives the wall / sync / Live
+        ('' = automatic: the next plan with a service)."""
+        db = get_db(db_path)
+        val = (request.form.get("plan") or "").strip()
+        _set_setting(db, "pco_override", val if _parse_override(val) else None)
+        db.commit()
+        _PCO_SCHED["at"] = 0.0
+        if val and _settings(db).get("pco_auto") == "1":
+            # Auto-sync on: pull that plan's crew now, not in 10 minutes.
+            threading.Thread(target=_pco_autosync_once, args=(db_path,), daemon=True).start()
+        flash("Dashboards now follow the plan you picked." if val else
+              "Back to automatic: dashboards follow the next service.", "success")
+        return redirect(url_for("admin_import"))
+
     @app.route("/admin/pco/preview", methods=["POST"])
     def admin_pco_preview():
         db = get_db(db_path)
@@ -1909,8 +1925,11 @@ def _pco_schedule(db_path: str) -> dict | None:
                     conn.close()
                 types = [t for t in [st_.get("pco_service_type_id")]
                          + (st_.get("pco_extra_types") or "").split(",") if t]
+                override = _parse_override(st_.get("pco_override"))
+                if override:
+                    types.append(override[0])      # make sure its plans are read
                 if types:
-                    data = _build_schedule(types, datetime.now(CHURCH_TZ))
+                    data = _build_schedule(types, datetime.now(CHURCH_TZ), override)
         except pco.PCOError as exc:
             log.warning("Planning Center schedule: %s", exc)
             data = _PCO_SCHED["data"]            # keep the last good one
@@ -1918,7 +1937,16 @@ def _pco_schedule(db_path: str) -> dict | None:
         return data
 
 
-def _build_schedule(types: list, now: datetime) -> dict | None:
+def _parse_override(raw):
+    """'<service type id>:<plan id>' → (st, plan_id), or None (automatic)."""
+    if raw and ":" in raw:
+        st_, pid = raw.split(":", 1)
+        if st_.isdigit() and pid.isdigit():
+            return st_, pid
+    return None
+
+
+def _build_schedule(types: list, now: datetime, override=None) -> dict | None:
     plans = []
     for t in dict.fromkeys(types):
         plans += pco.upcoming_plans(t, now.date())
@@ -1949,11 +1977,25 @@ def _build_schedule(types: list, now: datetime) -> dict | None:
     live_plans = sorted((p for p in plans if last_service(p) and last_service(p) + 1800 * 1000 > now_ms),
                         key=lambda p: min(t["start_ms"] for t in p["times"] if t["type"] == "service"))
     current = live_plans[0] if live_plans else None
+    # Manual override (Import page → "Driving the dash"): that plan wins
+    # until its last service is over (+30 min), then back to automatic.
+    overridden = override_ended = False
+    if override:
+        pick = next((p for p in plans if p["service_type_id"] == override[0]
+                     and p["id"] == override[1]), None)
+        if pick and last_service(pick) and last_service(pick) + 1800 * 1000 <= now_ms:
+            override_ended = True
+        elif pick:
+            current, overridden = pick, True
     day = None
     if current:
-        first = min(t["start_ms"] for t in current["times"] if t["type"] == "service")
-        day = datetime.fromtimestamp(first / 1000, CHURCH_TZ)
+        svc = [t["start_ms"] for t in current["times"] if t["type"] == "service"]
+        if svc:
+            day = datetime.fromtimestamp(min(svc) / 1000, CHURCH_TZ)
+        elif current.get("sort_date"):
+            day = datetime.fromisoformat(current["sort_date"].replace("Z", "+00:00")).astimezone(CHURCH_TZ)
     return {"plans": plans, "current_plan": current, "windows": windows,
+            "overridden": overridden, "override_ended": override_ended,
             "service_day": day.date().isoformat() if day else None,
             "service_label": day.strftime("%A, %B %-d") if day else None}
 
@@ -1998,6 +2040,33 @@ def _pco_build(db, db_path: str | None = None) -> dict:
     return tplan
 
 
+_PLAN_CHOICES = {"at": 0.0, "data": []}
+
+
+def _pco_plan_choices(service_types: list) -> list:
+    """Upcoming plans in EVERY service type, for the override dropdown;
+    cached 5 min (one Planning Center call per service type)."""
+    if time.time() - _PLAN_CHOICES["at"] < 300 and _PLAN_CHOICES["data"]:
+        return _PLAN_CHOICES["data"]
+    out = []
+    today = datetime.now(CHURCH_TZ).date()
+    for t in service_types:
+        try:
+            plans = pco.upcoming_plans(t["id"], today)[:6]
+        except pco.PCOError:
+            continue
+        for p in plans:
+            svc = [x["start_ms"] for x in p["times"] if x["type"] == "service"]
+            first = min(svc) if svc else None
+            when = (datetime.fromtimestamp(first / 1000, CHURCH_TZ).strftime("%a %b %-d · %-I:%M %p")
+                    if first else (p["dates"] or "no date"))
+            out.append({"value": f"{t['id']}:{p['id']}", "sort": first or 0,
+                        "label": f"{when} — {p['title'] or 'Untitled'} ({t['name']})"})
+    out.sort(key=lambda c: (c["sort"] == 0, c["sort"]))
+    _PLAN_CHOICES.update(at=time.time(), data=out)
+    return out
+
+
 def _pco_mark_applied(db, meta: dict) -> None:
     _set_setting(db, "pco_fingerprint", meta.get("fingerprint"))
     _set_setting(db, "pco_plan", json.dumps({k: meta.get(k) for k in
@@ -2026,7 +2095,13 @@ def _pco_context(db) -> dict:
                                     .strftime("%a %b %-d · %-I:%M %p")}
                            for w in (sched or {}).get("windows", [])[:8]]
         ctx["current_plan"] = (sched or {}).get("current_plan")
+        ctx["overridden"] = bool((sched or {}).get("overridden"))
+        if (sched or {}).get("override_ended") and s.get("pco_override"):
+            _set_setting(db, "pco_override", None)    # its service is over: automatic again
+            db.commit()
+        ctx["override"] = s.get("pco_override") or ""
         ctx["service_types"] = pco.service_types()
+        ctx["plan_choices"] = _pco_plan_choices(ctx["service_types"]) if ctx["service_type_id"] else []
         if ctx["service_type_id"]:
             ctx["teams"] = pco.teams(ctx["service_type_id"])
             ctx["team_ids"] = _pco_team_ids(s, ctx["teams"])

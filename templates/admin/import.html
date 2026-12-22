@@ -67,6 +67,19 @@
         <button type="submit" class="btn-primary">Preview this week from Planning Center</button>
       </form>
     {% endif %}
+    {% if pco.plan_choices %}
+      <form method="post" action="{{ url_for('admin_pco_override') }}" class="form-row" style="margin-top:12px; align-items:end">
+        <label>Driving the dash
+          <select name="plan" onchange="this.form.submit()">
+            <option value="">Automatic — the next service</option>
+            {% for c in pco.plan_choices %}
+              <option value="{{ c.value }}" {{ 'selected' if c.value == pco.override }}>{{ c.label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <span class="muted">{% if pco.overridden %}Pinned by hand — goes back to automatic after its last service.{% else %}Pick a plan to make the wall, crew sync and Service Live follow it.{% endif %}</span>
+      </form>
+    {% endif %}
     {% if pco.upcoming %}
       <p class="muted" style="margin-top:10px"><strong>Coming up (from Planning Center):</strong>
         {% for u in pco.upcoming %}{{ u.when }} — {{ u.label }}{{ ' · ' if not loop.last }}{% endfor %}
