@@ -89,7 +89,7 @@ These paths are exhausted. The Flask rewrite is the correct direction.
 
 ## Stakeholders
 
-- **Dave Hunsberger** — Tech Director, system owner. Produces three files each week: a Stage Layout PDF, an Input List `.xlsx` (FOH patch w/ MyMix channel assignments), and a Backstage Mic Board `.xlsx` (singer-facing rack info). Crew/band/leader come from Planning Center directly (`pco.py` feeds `importer.build_tech_plan`, the same path as the old Tech Report PDF); token in `.env` (`ICTECH_PCO_APP_ID`/`_SECRET`), never the DB. Service times (countdown, go-time, "this week" plan, TV power) come from PCO plan times — not hard-coded Sundays — so one-off services like Christmas Eve just work; `_pco_schedule()` in app.py.
+- **Dave Hunsberger** — Tech Director, system owner. Produces three files each week: a Stage Layout PDF, an Input List `.xlsx` (FOH patch w/ MyMix channel assignments), and a Backstage Mic Board `.xlsx` (singer-facing rack info). Crew/band/leader come from Planning Center directly (`pco.py` feeds `importer.build_tech_plan`, the same path as the old Tech Report PDF); token in `.env` (`ICTECH_PCO_APP_ID`/`_SECRET`), never the DB. Service times (countdown, go-time, "this week" plan, TV power) come from PCO plan times — not hard-coded Sundays — so one-off services like Christmas Eve just work; `_pco_schedule()` in app.py. The Input List auto-imports from Dave's shared Google Drive folder (`drive_inputlist.py`; file matched to the driving plan by the date in its name, `DD.MM.YY_InputList.xlsx`; folder link lives in the DB, never the public repo). Hand edits on Admin → Slots are pinned (`slot.manual`) and survive every automatic import until the weekly clear / next service.
 - **Pete** — FOH / sound engineer.
 
 ## Working style

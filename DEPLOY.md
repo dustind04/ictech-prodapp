@@ -240,6 +240,21 @@ preview (person/mic/IEM/position/MyMix per slot, with warnings for
 anything that didn't match inventory) → **Apply to slots**. The sheet is
 the weekly truth: slots with no row that week are emptied.
 
+**Automatic, from Google Drive:** paste Dave's weekly-docs folder link
+on Admin → Import → *Input List from Google Drive* (stored in the DB,
+or `ICTECH_DRIVE_FOLDER` in `.env`; never in the repo, which is public).
+The folder must be shared "Anyone with the link"; no Google login or key.
+Every 10 min (`drive_inputlist.py`, in the Planning Center sync thread)
+the app picks the file dated for the plan driving the dash
+(`26.12.26_InputList.xlsx` = day.month.year; "Dec 27th Input List" and
+"2026 Xmas Input List" work too) and applies it when it's new or
+changed. Lists for later services are ignored until theirs is next or
+picked under "Driving the dash". Held during a service.
+
+**Hand edits stick:** any field changed on Admin → Slots is pinned (📌,
+`slot.manual`, migration 019) and re-applied after every automatic
+import, until the weekly clear, a new service, or *Release hand edits*.
+
 ## FOH console link (Yamaha DM7, read-only)
 
 `dm7_live.py` holds one connection to the DM7's remote-control port
