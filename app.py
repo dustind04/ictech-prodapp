@@ -1960,12 +1960,12 @@ def _build_schedule(types: list, now: datetime, override=None) -> dict | None:
         for i, t in enumerate(services):
             label = f"{_ORD[i] if i < 5 else str(i + 1)} service" if len(services) > 1 else "Service"
             if special:
-                label = f"{p['title'] or 'Special service'} · {label}"
+                label = f"{p['title'] or first_day.strftime('%A')} · {label}"
             windows.append({"label": label, "start_ms": t["start_ms"], "end_ms": t["end_ms"],
                             "type": "service", "plan_id": p["id"]})
         for t in p["times"]:
             if t["type"] == "rehearsal":
-                windows.append({"label": "Rehearsal", "start_ms": t["start_ms"],
+                windows.append({"label": (t.get("name") or "Rehearsal").strip(), "start_ms": t["start_ms"],
                                 "end_ms": t["end_ms"], "type": "rehearsal", "plan_id": p["id"]})
     horizon = now_ms + 21 * 86400 * 1000
     windows = sorted((w for w in windows if w["end_ms"] > now_ms - 3600 * 1000
