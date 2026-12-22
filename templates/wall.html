@@ -178,7 +178,27 @@
     return d;
   }
 
+  // Planning Center service / rehearsal times (from /api/state) win
+  // over the fixed Sunday / Tuesday rules below — that's how a Christmas
+  // Eve service on a Thursday gets its countdown and go-time pulse.
+  // Window times are real epoch ms, so compare against Date.now(), not
+  // the Chicago-shifted clock.
+  let SCHED = null;
+  function pcoStatus() {
+    const w = (SCHED && SCHED.windows) || [];
+    if (!w.length) return null;
+    const t = Date.now();
+    for (const x of w) {
+      if (t >= x.start_ms && t < x.end_ms) return { mode: 'live', label: x.label, secs: (t - x.start_ms) / 1000 };
+      if (t >= x.end_ms && t < x.end_ms + 300000) return { mode: 'over', label: x.label, secs: (t - x.start_ms) / 1000 };
+    }
+    const nxt = w.find(x => x.start_ms > t);
+    return nxt ? { mode: 'wait', label: nxt.label, secs: (nxt.start_ms - t) / 1000 } : null;
+  }
+
   function scheduleStatus(now) {
+    const fromPco = pcoStatus();
+    if (fromPco) return fromPco;
     const at = (h, m) => { const d = new Date(now); d.setHours(h, m, 0, 0); return d; };
     const nextDow = (dow, h, m) => {
       const d = new Date(now);
@@ -256,8 +276,8 @@
     const svc = document.getElementById('wall-service-date');
     const cd = document.getElementById('wall-countdown');
 
-    if (svc) svc.textContent = 'Service: ' + serviceSunday(now).toLocaleDateString('en-US',
-        { weekday: 'long', month: 'long', day: 'numeric' });
+    if (svc) svc.textContent = 'Service: ' + ((SCHED && SCHED.service_label) ||
+        serviceSunday(now).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' }));
     if (meta) meta.textContent = now.toLocaleDateString('en-US',
         { weekday: 'long', month: 'long', day: 'numeric' }) + ' · ' +
         now.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', second: '2-digit' });
@@ -355,6 +375,7 @@
         document.getElementById('slot-grid').style.setProperty(
           '--tile-w', w > 0 ? w + 'px' : '');
       }
+      SCHED = data.schedule || null;
       renderLeader(data.leader || null);
       const sc = document.getElementById('wall-scene');
       const con = data.console || {};

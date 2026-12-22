@@ -28,6 +28,24 @@
 </section>
 
 <section class="form-card">
+  <h2>Follow Planning Center</h2>
+  {% if pco_linked %}
+    <form method="post" action="{{ url_for('admin_tv_follow') }}">
+      <label style="font-weight:500">
+        <input type="checkbox" name="follow" value="1" {{ 'checked' if follow }} onchange="this.form.submit()">
+        Turn the TV on 90 min before every Planning Center service or rehearsal and off 60 min after —
+        covers Christmas Eve and other one-offs automatically.</label>
+    </form>
+    {% if pco_events %}
+      <p class="muted" style="margin-top:8px">{{ 'Next' if follow else 'Would run' }}:
+        {% for e in pco_events %}{{ 'On' if e.action == 'on' else 'Off' }} {{ e.when }}{{ ' · ' if not loop.last }}{% endfor %}</p>
+    {% endif %}
+  {% else %}
+    <p class="muted">Link Planning Center (Admin → Import) to follow its service times automatically.</p>
+  {% endif %}
+</section>
+
+<section class="form-card">
   <h2>Add a time</h2>
   <form method="post" action="{{ url_for('admin_tv_rule_add') }}">
     <div class="form-row" style="flex-wrap:wrap; gap:6px 16px">

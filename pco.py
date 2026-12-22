@@ -132,11 +132,44 @@ def plan_for(service_type_id: str, service_day: date) -> dict | None:
     return None
 
 
+def upcoming_plans(service_type_id: str, today: date) -> list[dict]:
+    """The next few plans with their service / rehearsal times — what
+    makes a Thursday Christmas Eve plan 'the next service'. Each plan:
+    {id, title, dates, url, service_type_id, times: [{type, name,
+    start_ms, end_ms}]}; times are Planning Center's plan times
+    (service / rehearsal / other)."""
+    body = _get(f"/service_types/{service_type_id}/plans",
+                {"filter": "after", "after": (today - timedelta(days=1)).isoformat(),
+                 "order": "sort_date", "per_page": 8, "include": "plan_times"})
+    pts = {i["id"]: i.get("attributes") or {} for i in body.get("included", [])
+           if i.get("type") == "PlanTime"}
+    out = []
+    for p in body.get("data", []):
+        a = p["attributes"]
+        times = []
+        for ref in ((p.get("relationships", {}).get("plan_times") or {}).get("data") or []):
+            t = pts.get(ref["id"]) or {}
+            start = _iso_ms(t.get("starts_at"))
+            if not start:
+                continue
+            end = _iso_ms(t.get("ends_at")) or start + 75 * 60 * 1000
+            times.append({"type": t.get("time_type") or "service", "name": t.get("name"),
+                          "start_ms": start, "end_ms": max(end, start + 15 * 60 * 1000)})
+        times.sort(key=lambda t: t["start_ms"])
+        out.append({"id": p["id"], "title": a.get("title"), "dates": a.get("dates"),
+                    "sort_date": a.get("sort_date"), "url": a.get("planning_center_url"),
+                    "updated_at": a.get("updated_at"), "service_type_id": service_type_id,
+                    "times": times})
+    return out
+
+
 def fetch_parsed(service_type_id: str, team_ids: list[str] | None,
-                 service_day: date) -> tuple[dict, dict]:
+                 service_day: date, plan: dict | None = None) -> tuple[dict, dict]:
     """(parsed, plan_meta). parsed matches parse_tech_report()'s
-    output: {date, positions: [{category, position, people}], leader_name}."""
-    plan = plan_for(service_type_id, service_day)
+    output: {date, positions: [{category, position, people}], leader_name}.
+    `plan` (from upcoming_plans) pins the plan; else the first plan on
+    or after service_day."""
+    plan = plan or plan_for(service_type_id, service_day)
     if plan is None:
         raise PCOError(f"No plan on or after {service_day:%B %-d} in that service type.")
     data, included = _get_all(
@@ -223,18 +256,19 @@ def _items_by_time(st: str, plan_id: str, need: set, now: float) -> dict:
     return by_time
 
 
-def live_now(service_type_id: str, service_day: date) -> dict:
+def live_now(service_type_id: str, service_day: date, plan: dict | None = None) -> dict:
     """{live, plan, now, next}; now/next = {title, type, label,
     length (s), start_ms, end_ms}. live False when nobody is running
     Services LIVE for this week's plan."""
     import time as _time
     now = _time.time()
-    key = (service_type_id, service_day.isoformat())
-    hit = _plan_cache.get(key)
-    if not hit or now - hit[0] > 300:
-        hit = (now, plan_for(service_type_id, service_day))
-        _plan_cache[key] = hit
-    plan = hit[1]
+    if plan is None:
+        key = (service_type_id, service_day.isoformat())
+        hit = _plan_cache.get(key)
+        if not hit or now - hit[0] > 300:
+            hit = (now, plan_for(service_type_id, service_day))
+            _plan_cache[key] = hit
+        plan = hit[1]
     if plan is None:
         return {"live": False, "plan": None, "now": None, "next": None}
     body = _get(f"/service_types/{service_type_id}/plans/{plan['id']}/live",
