@@ -518,7 +518,7 @@ def register_api_routes(app: Flask) -> None:
         return jsonify({"slots": rows, "leader": _current_leader(db),
                         "stage": stage,
                         "schedule": {"windows": [{k: w[k] for k in ("label", "start_ms", "end_ms")}
-                                                 for w in sched["windows"]],
+                                                 for w in sched["windows"] if w["type"] != "call"],
                                      "service_label": sched["service_label"]} if sched else None,
                         "console": console.state(),
                         "mixers": mixers,
@@ -1963,10 +1963,20 @@ def _build_schedule(types: list, now: datetime, override=None) -> dict | None:
                 label = f"{p['title'] or first_day.strftime('%A')} · {label}"
             windows.append({"label": label, "start_ms": t["start_ms"], "end_ms": t["end_ms"],
                             "type": "service", "plan_id": p["id"]})
+        # Planning Center files call times (Tech Call, Doors Open, day-of
+        # run-throughs...) as "rehearsal" too. Only a midweek rehearsal
+        # (named like one, on a different day than the plan's services)
+        # counts down on the wall; the rest are "call" windows, used only
+        # to wake the TV early. On service day the wall counts to service.
+        svc_days = {datetime.fromtimestamp(t["start_ms"] / 1000, CHURCH_TZ).date() for t in services}
         for t in p["times"]:
             if t["type"] == "rehearsal":
-                windows.append({"label": (t.get("name") or "Rehearsal").strip(), "start_ms": t["start_ms"],
-                                "end_ms": t["end_ms"], "type": "rehearsal", "plan_id": p["id"]})
+                name = (t.get("name") or "").strip()
+                day = datetime.fromtimestamp(t["start_ms"] / 1000, CHURCH_TZ).date()
+                real = (not name or re.search(r"\breh", name, re.I)) and day not in svc_days
+                windows.append({"label": name or "Rehearsal", "start_ms": t["start_ms"],
+                                "end_ms": t["end_ms"], "type": "rehearsal" if real else "call",
+                                "plan_id": p["id"]})
     horizon = now_ms + 21 * 86400 * 1000
     windows = sorted((w for w in windows if w["end_ms"] > now_ms - 3600 * 1000
                       and w["start_ms"] < horizon), key=lambda w: w["start_ms"])
@@ -2002,6 +2012,7 @@ def _build_schedule(types: list, now: datetime, override=None) -> dict | None:
 
 def _schedule_from_windows(windows: list, now: datetime) -> dict | None:
     now_ms = now.timestamp() * 1000
+    windows = [w for w in windows if w.get("type") != "call"]
     for w in windows:
         if w["start_ms"] <= now_ms < w["end_ms"]:
             return {"mode": "live", "label": w["label"], "start_ms": w["start_ms"]}
@@ -2093,7 +2104,7 @@ def _pco_context(db) -> dict:
         ctx["upcoming"] = [{"label": w["label"],
                             "when": datetime.fromtimestamp(w["start_ms"] / 1000, CHURCH_TZ)
                                     .strftime("%a %b %-d · %-I:%M %p")}
-                           for w in (sched or {}).get("windows", [])[:8]]
+                           for w in (sched or {}).get("windows", []) if w["type"] != "call"][:8]
         ctx["current_plan"] = (sched or {}).get("current_plan")
         ctx["overridden"] = bool((sched or {}).get("overridden"))
         if (sched or {}).get("override_ended") and s.get("pco_override"):
