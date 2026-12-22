@@ -5,11 +5,15 @@ FROM python:3.11-slim-bookworm
 WORKDIR /usr/src/app
 
 # Install Python deps first so they get cached separately from app code.
+# cec-ctl: Admin → TV power switches the wall TV over HDMI-CEC.
+RUN apt-get update && apt-get install -y --no-install-recommends v4l-utils \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY requirements.txt .
 RUN pip3 install --no-cache-dir -r requirements.txt
 
 # Copy app code.
-COPY app.py db.py dm7_live.py importer.py pco.py shure_live.py stageplot.py ./
+COPY app.py db.py dm7_live.py importer.py pco.py shure_live.py stageplot.py tv_cec.py ./
 COPY migrations ./migrations
 COPY templates ./templates
 COPY static ./static

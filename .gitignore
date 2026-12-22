@@ -38,3 +38,6 @@ package-lock.json
 .vscode/
 .idea/
 *.swp
+
+# Generated per host by scripts/cec-compose.sh
+docker-compose.cec.yaml

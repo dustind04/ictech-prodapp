@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+{% block title %}TV power — icTech Services{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">TV power</h1>
+    <p class="page-lead">Turns the TV plugged into the Pi on and off over HDMI-CEC, on a weekly
+      schedule. "On" also switches the TV to the Pi's input. Church time — now {{ now }}.</p>
+  </div>
+  <a class="btn-secondary" href="{{ url_for('admin_index') }}">← Admin</a>
+</div>
+
+<section class="form-card">
+  <h2>Test</h2>
+  {% if available %}
+    <form method="post" action="{{ url_for('admin_tv_test') }}" class="form-row" style="gap:10px">
+      <button class="btn-primary" name="action" value="on">Turn TV on</button>
+      <button class="btn-secondary" name="action" value="off">Standby</button>
+      <button class="btn-secondary" name="action" value="status">Is it on?</button>
+    </form>
+    <p class="muted" style="margin-top:8px">HDMI-CEC ports: {{ adapters | join(', ') }}. The TV needs CEC turned on in its
+      settings (Vizio: CEC · Samsung: Anynet+ · LG: SIMPLINK · Sony: Bravia Sync).</p>
+  {% else %}
+    <p class="muted">No HDMI-CEC here — TV control works on the Pi (after <code>bash scripts/pi-update.sh</code>).
+      You can still build the schedule; it runs wherever the Pi can reach the TV.</p>
+  {% endif %}
+</section>
+
+<section class="form-card">
+  <h2>Add a time</h2>
+  <form method="post" action="{{ url_for('admin_tv_rule_add') }}">
+    <div class="form-row" style="flex-wrap:wrap; gap:6px 16px">
+      {% for d in days %}
+        <label style="flex:0 0 auto; font-weight:500">
+          <input type="checkbox" name="days" value="{{ loop.index0 }}"> {{ d }}</label>
+      {% endfor %}
+    </div>
+    <div class="form-row">
+      <label>Time <input type="time" name="at" required></label>
+      <label>Turn TV
+        <select name="action"><option value="on">On</option><option value="off">Off (standby)</option></select>
+      </label>
+    </div>
+    <button type="submit" class="btn-primary">Add</button>
+  </form>
+  {% if not rules %}
+    <form method="post" action="{{ url_for('admin_tv_defaults') }}" style="margin-top:10px">
+      <button class="btn-secondary">Use the usual times</button>
+      <span class="muted">Sun on 7:30 AM / off 1:15 PM · Tue on 5:45 PM / off 9:30 PM</span>
+    </form>
+  {% endif %}
+</section>
+
+<section>
+  <h2>Schedule</h2>
+  {% if rules %}
+    <table class="data-table">
+      <thead><tr><th>Day</th><th>Time</th><th>TV</th><th>Status</th><th></th></tr></thead>
+      <tbody>
+        {% for r in rules %}
+          {% set h, m = r.at.split(':') | map('int') %}
+          <tr class="{{ '' if r.enabled else 'muted' }}">
+            <td>{{ days[r.weekday] }}</td>
+            <td>{{ (h % 12) or 12 }}:{{ '%02d' % m }} {{ 'AM' if h < 12 else 'PM' }}</td>
+            <td>{{ 'On' if r.action == 'on' else 'Standby' }}</td>
+            <td>{{ 'Active' if r.enabled else 'Paused' }}</td>
+            <td class="actions">
+              <form method="post" action="{{ url_for('admin_tv_rule_change', rule_id=r.id) }}" style="display:inline">
+                <button class="btn-secondary" name="do" value="toggle">{{ 'Pause' if r.enabled else 'Resume' }}</button>
+                <button class="btn-danger" name="do" value="delete">Delete</button>
+              </form>
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p class="muted">No times yet.</p>
+  {% endif %}
+</section>
+
+{% if log %}
+<section>
+  <h2>Recent</h2>
+  <table class="data-table">
+    <thead><tr><th>When</th><th>What</th><th>By</th><th>Result</th></tr></thead>
+    <tbody>
+      {% for e in log[:15] %}
+        <tr><td>{{ e.at }}</td><td>{{ 'On' if e.action == 'on' else 'Standby' }}</td>
+            <td>{{ e.source }}</td><td class="{{ '' if e.ok else 'muted' }}">{{ '✓' if e.ok else '✗' }} {{ e.msg }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+{% endblock %}
