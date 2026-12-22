@@ -23,7 +23,7 @@
       <img src="{{ url_for('static', filename='immanuel-mark-white.png') }}" alt="Immanuel Church">
     </div>
     {# Static schedule reference — never changes, always this corner. #}
-    <div class="wall-sched">Sundays 9:00 &amp; 11:00 AM · Rehearsal Tue 6:30 PM</div>
+    <div class="wall-sched" id="wall-sched">Sundays 9:00 &amp; 11:00 AM · Rehearsal Tue 6:30 PM</div>
   </div>
   <div class="wall-greeting-block">
     {# The main mark — the actual Welcome HOME wordmark from
@@ -376,6 +376,7 @@
           '--tile-w', w > 0 ? w + 'px' : '');
       }
       SCHED = data.schedule || null;
+      if (SCHED && SCHED.line) document.getElementById('wall-sched').textContent = SCHED.line;
       renderLeader(data.leader || null);
       const sc = document.getElementById('wall-scene');
       const con = data.console || {};

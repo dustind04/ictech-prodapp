@@ -521,7 +521,8 @@ def register_api_routes(app: Flask) -> None:
                         "stage": stage,
                         "schedule": {"windows": [{k: w[k] for k in ("label", "start_ms", "end_ms")}
                                                  for w in sched["windows"] if w["type"] != "call"],
-                                     "service_label": sched["service_label"]} if sched else None,
+                                     "service_label": sched["service_label"],
+                                     "line": _sched_line(sched)} if sched else None,
                         "console": console.state(),
                         "mixers": mixers,
                         "version": os.environ.get("ICTECH_VERSION", "unknown"),
@@ -1908,6 +1909,7 @@ def _schedule_status(now=None, sched=None) -> dict:
 # — never mid-service, so the wall can't reshuffle under the band.
 # =============================================================
 PCO_SYNC_EVERY = 10 * 60   # s
+PCO_APPLY_VERSION = 2      # bump to force one re-apply after a mapping fix
 
 
 def _settings(db) -> dict:
@@ -2047,6 +2049,28 @@ def _build_schedule(types: list, now: datetime, override=None) -> dict | None:
             "service_label": day.strftime("%A, %B %-d") if day else None}
 
 
+def _sched_line(sched: dict) -> str | None:
+    """Header line under the logo: this plan's service times + its next
+    rehearsal, e.g. 'Thu Dec 24 · 1:30, 3:30 & 5:30 PM · Rehearsal Mon 6:30 PM'."""
+    cur = (sched or {}).get("current_plan")
+    if not cur:
+        return None
+    loc = lambda ms: datetime.fromtimestamp(ms / 1000, CHURCH_TZ)
+    hm = lambda d: d.strftime("%-I:%M")
+    svc = sorted(loc(t["start_ms"]) for t in cur["times"] if t["type"] == "service")
+    if not svc:
+        return None
+    times = [hm(d) for d in svc]
+    joined = times[0] if len(times) == 1 else ", ".join(times[:-1]) + " & " + times[-1]
+    line = f"{svc[0].strftime('%a %b %-d')} · {joined} {svc[-1].strftime('%p')}"
+    now_ms = time.time() * 1000
+    reh = [w for w in sched.get("windows", []) if w.get("type") == "rehearsal"
+           and w.get("plan_id") == cur["id"] and w["end_ms"] > now_ms]
+    if reh:
+        line += f" · Rehearsal {loc(reh[0]['start_ms']).strftime('%a %-I:%M %p')}"
+    return line
+
+
 def _schedule_from_windows(windows: list, now: datetime) -> dict | None:
     now_ms = now.timestamp() * 1000
     windows = [w for w in windows if w.get("type") != "call"]
@@ -2084,7 +2108,9 @@ def _pco_build(db, db_path: str | None = None) -> dict:
         team_ids = [t["id"] for t in pco.teams(use_st) if t["name"].lower() in names]
     parsed, meta = pco.fetch_parsed(use_st, team_ids, _service_day(sched).date(), plan=plan)
     tplan = importer.build_tech_plan(db, parsed)
-    tplan["pco"] = {"fingerprint": pco.fingerprint(parsed), **meta}
+    # PCO_APPLY_VERSION: bump when the seat mapping changes, so the next
+    # auto-sync re-applies an unchanged plan with the fixed mapping.
+    tplan["pco"] = {"fingerprint": f"{pco.fingerprint(parsed)}:v{PCO_APPLY_VERSION}", **meta}
     return tplan
 
 
