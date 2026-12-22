@@ -452,8 +452,9 @@ TECH_CATEGORIES = {
     "music leader", "preacher/speaker", "service host", "vocals",
 }
 # Position -> tech seat (bank_order), matched loosely.
+# '^sound\b' takes 'Sound' and 'Sound (A1)'.
 TECH_SEAT_MAP = [
-    (r"^sound\b", 17),           # 'Sound', 'Sound (A1)'; not 'Sound Check' crew (r"backstage", 18), (r"service director", 19),
+    (r"^sound\b", 17), (r"backstage", 18), (r"service director", 19),
     (r"graphic", 20), (r"^lights?$", 21), (r"switcher|stream", 22),
 ]
 # Positions that imply a band seat, matched against seat labels.
@@ -648,6 +649,13 @@ def apply_tech_plan(db, plan: dict) -> int:
     new plan doesn't mention (the Dave-on-two-seats bug)."""
     db.execute("UPDATE slot SET person_id=NULL, pc_role=NULL, "
                "updated_at=datetime('now') WHERE kind='tech' AND archived=0")
+    # Band seats: remember who sat where, so a seat that keeps the same
+    # person keeps the IEM pack + MyMix the Input List / Slots page gave
+    # it (re-syncing the same crew used to wipe them). A seat changing
+    # hands, or left empty, loses them.
+    kept = {r[0]: (r[1], r[2], r[3]) for r in db.execute(
+        "SELECT bank_order, person_id, iem_channel_id, mymix_channel FROM slot "
+        "WHERE kind='band' AND archived=0")}
     db.execute("UPDATE slot SET person_id=NULL, pc_role=NULL, iem_channel_id=NULL, "
                "mymix_channel=NULL, updated_at=datetime('now') "
                "WHERE kind='band' AND archived=0")
@@ -669,8 +677,12 @@ def apply_tech_plan(db, plan: dict) -> int:
                    (t["person_id"], t["role"], t["seat"]))
         changed += 1
     for b in plan.get("band", []):
-        db.execute("UPDATE slot SET person_id=?, pc_role=?, updated_at=datetime('now') "
-                   "WHERE bank_order=?", (b["person_id"], b["position"], b["bank_order"]))
+        prev_person, prev_iem, prev_mm = kept.get(b["bank_order"], (None, None, None))
+        same = prev_person is not None and prev_person == b["person_id"]
+        db.execute("UPDATE slot SET person_id=?, pc_role=?, iem_channel_id=?, mymix_channel=?, "
+                   "updated_at=datetime('now') WHERE bank_order=?",
+                   (b["person_id"], b["position"], prev_iem if same else None,
+                    prev_mm if same else None, b["bank_order"]))
         changed += 1
     _fill_open_tiles(db, plan.get("vocals", []), "paired")
     _fill_open_tiles(db, plan.get("speakers", []), "mic_only")
