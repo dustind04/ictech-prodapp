@@ -13,7 +13,7 @@ COPY requirements.txt .
 RUN pip3 install --no-cache-dir -r requirements.txt
 
 # Copy app code.
-COPY app.py db.py dm7_live.py importer.py pco.py shure_live.py stageplot.py tv_cec.py ./
+COPY app.py db.py dm7_live.py drive_inputlist.py importer.py pco.py shure_live.py stageplot.py tv_cec.py ./
 COPY migrations ./migrations
 COPY templates ./templates
 COPY static ./static
