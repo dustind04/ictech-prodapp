@@ -94,11 +94,13 @@
       {% for i in range(1, 7) %}{{ slot_tile(i) }}{% endfor %}
     </div>
   </div>
-  <div class="slot-group-wrap" data-zone="band" style="flex: 6">
-    <div class="group-title">Band</div>
-    <div class="slot-group" style="--cols: 6">
-      {% for i in range(11, 17) %}{{ slot_tile(i) }}{% endfor %}
-    </div>
+  {# Middle zone: the stage (photo + faces on their spots, from
+     Admin → Stage) with the band as compact cards underneath — no mic
+     or MyMix rows for the band; their spot is on the photo. #}
+  <div class="slot-group-wrap stage-zone" data-zone="stage" style="flex: 5">
+    <div class="group-title">Stage</div>
+    <div class="stage-box" id="stage-box"></div>
+    <div class="band-strip" id="band-strip"></div>
   </div>
   <div class="slot-group-wrap" data-zone="speakers" style="flex: 4">
     <div class="group-title">Speakers</div>
@@ -360,6 +362,7 @@
         ? `Scene ${con.scene.number}${con.scene.name ? ' · ' + con.scene.name : ''}` : '';
       lastRender = [data.slots || [], data.leader || null, data.mixers || []];
       render(...lastRender);
+      renderStage(data.stage || null);
     } catch (err) {
       // network blip; the next tick will retry
     }
@@ -570,6 +573,64 @@
     }
   }
 
+  // Band: one compact card per person on a band seat (several seats
+  // fold into one card). People already on a vocal or speaker tile are
+  // skipped — that tile shows their instrument too.
+  function renderBandStrip(slots, leader, pairedPeople, speakerByPerson) {
+    const strip = document.getElementById('band-strip');
+    if (!strip) return;
+    const byPerson = new Map();
+    for (const s of slots) {
+      if (s.kind !== 'band' || !s.person_id) continue;
+      if (pairedPeople.has(s.person_id) || speakerByPerson[s.person_id]) continue;
+      const p = byPerson.get(s.person_id) || { s, seats: [], iems: [] };
+      if (s.slot_label) p.seats.push(s.slot_label);
+      if (s.iem_label && !p.iems.includes(s.iem_label)) p.iems.push(s.iem_label);
+      byPerson.set(s.person_id, p);
+    }
+    const esc = v => String(v ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    const cards = [...byPerson.values()].map(({ s, seats, iems }) => {
+      const name = s.person_nickname || s.person_name || '';
+      const photo = s.photo_url
+        ? `<span class="bc-photo" style="background-image:url('${esc(s.photo_url)}')"></span>`
+        : `<span class="bc-photo">${esc(initials(name))}</span>`;
+      const lead = leader && leader.person_id === s.person_id;
+      return `<div class="band-card${lead ? ' leader' : ''}">${photo}<span class="bc-text">` +
+        `<span class="bc-name">${esc(name)}</span>` +
+        `<span class="bc-inst">${esc(seats.join(' · '))}</span>` +
+        (iems.length ? `<span class="bc-iem">${esc(iems.join(' · '))}</span>` : '') +
+        `</span></div>`;
+    });
+    setHTML(strip, cards.join(''));
+    strip.classList.toggle('empty', !cards.length);
+  }
+
+  // Stage: the Admin → Stage photo (or the built-in outline) as one SVG,
+  // everyone on their spot — positions computed server-side.
+  function renderStage(stage) {
+    const box = document.getElementById('stage-box');
+    if (!box) return;
+    if (!stage) { setHTML(box, '<div class="stage-empty">Stage view</div>'); return; }
+    const W = 1000, H = Math.round(W * (stage.ratio || 0.62));
+    const esc = v => String(v ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    let svg = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">`;
+    svg += stage.url
+      ? `<image href="${esc(stage.url)}" x="0" y="0" width="${W}" height="${H}" preserveAspectRatio="none"/>`
+      : `<path d="M 70 30 L 930 30 L 960 420 Q 500 600 40 420 Z" fill="rgba(255,255,255,0.03)" stroke="rgba(255,255,255,0.25)" stroke-width="4"/>`;
+    (stage.markers || []).forEach((m, i) => {
+      const cx = m.x * W / 100, cy = m.y * H / 100, ring = m.ring || '#7AB648';
+      svg += `<g><clipPath id="sp${i}"><circle cx="${cx}" cy="${cy}" r="30"/></clipPath>` +
+        `<circle cx="${cx}" cy="${cy}" r="34" fill="#26262B" stroke="${esc(ring)}" stroke-width="6"/>` +
+        (m.photo_url
+          ? `<image href="${esc(m.photo_url)}" x="${cx - 30}" y="${cy - 30}" width="60" height="60" preserveAspectRatio="xMidYMid slice" clip-path="url(#sp${i})"/>`
+          : `<text x="${cx}" y="${cy + 10}" text-anchor="middle" font-size="26" font-weight="800" fill="#F4F4F2">${esc(initials(m.name))}</text>`) +
+        `<text class="dw-spin-name" x="${cx}" y="${cy + 60}" text-anchor="middle">${esc(m.name)}</text></g>`;
+    });
+    svg += '</svg>';
+    if (!(stage.markers || []).length) svg += '<div class="stage-empty">Nobody on stage yet this week</div>';
+    setHTML(box, svg);
+  }
+
   // Only touch the DOM when a tile's markup really changed: the fast
   // lane renders 4x/s, and rewriting unchanged HTML would restart the
   // MUTED / TX OFF / no-sign pulse before it ever completes a cycle.
@@ -600,6 +661,8 @@
         (bandSeatsByPerson[s.person_id] = bandSeatsByPerson[s.person_id] || []).push(s);
       if (s.kind === 'paired' && s.person_id) pairedPeople.add(s.person_id);
     }
+
+    renderBandStrip(slots, leader, pairedPeople, speakerByPerson);
 
     for (const slot of slots) {
       const el = grid.querySelector(`.slot[data-slot-id="${slot.bank_order}"]`);
@@ -822,7 +885,7 @@
     // Pinned display: never — the screen mirrors the physical rack.
     if (PINNED) return;
     const anyone = slots.some(s => s.person_id);
-    const ZONES = { vocals: [1, 6], band: [11, 16], speakers: [7, 10] };
+    const ZONES = { vocals: [1, 6], speakers: [7, 10] };
     for (const [zone, [lo, hi]] of Object.entries(ZONES)) {
       const wrap = grid.querySelector(`.slot-group-wrap[data-zone="${zone}"]`);
       if (!wrap) continue;

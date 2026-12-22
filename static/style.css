@@ -1432,3 +1432,53 @@ input[type=file]::file-selector-button:hover {
 .live-badge.live-ok, .live-badge.live-online { background: var(--green-soft); color: var(--green-dark); }
 .live-badge.live-low { background: #FBEFD3; color: #7a5a12; }
 .live-badge.live-replace, .live-badge.live-rx_error { background: #F8DADA; color: #8a1f1f; }
+
+/* Wall middle zone: stage photo on top, band cards underneath. */
+.stage-zone { min-height: 0; }
+.stage-box {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  background: #111;
+  border: calc(1 * var(--u)) solid #3A3A3A;
+  border-radius: calc(8 * var(--u));
+  overflow: hidden;
+}
+.stage-box svg { width: 100%; height: 100%; display: block; }
+.stage-box .dw-spin-name { font-size: 22px; }
+.stage-empty {
+  position: absolute; inset: auto 0 calc(12 * var(--u)) 0;
+  text-align: center; color: #8a8a84; font-size: calc(14 * var(--u)); font-weight: 700;
+}
+.band-strip {
+  display: grid;                 /* narrow stage column → cards wrap to a 2nd row */
+  grid-template-columns: repeat(auto-fit, minmax(calc(170 * var(--u)), 1fr));
+  gap: calc(10 * var(--u));
+  margin-top: calc(12 * var(--u));
+}
+.band-strip.empty { display: none; }
+.band-card {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: calc(10 * var(--u));
+  background: #262626;
+  border: calc(1 * var(--u)) solid #3A3A3A;
+  border-radius: calc(8 * var(--u));
+  padding: calc(10 * var(--u)) calc(12 * var(--u));
+}
+.band-card.leader { border-color: var(--lead, #4fd1c5); box-shadow: inset 0 0 0 calc(1 * var(--u)) var(--lead, #4fd1c5); }
+.bc-photo {
+  width: calc(54 * var(--u)); height: calc(54 * var(--u)); flex-shrink: 0;
+  border-radius: 50%; background: var(--green) center / cover no-repeat;
+  display: flex; align-items: center; justify-content: center;
+  color: #fff; font-weight: 800; font-size: calc(19 * var(--u));
+}
+.bc-text { display: flex; flex-direction: column; min-width: 0; }
+.bc-name { font-size: calc(18 * var(--u)); font-weight: 800; color: #fff;
+           white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bc-inst { font-size: calc(11 * var(--u)); font-weight: 800; letter-spacing: 0.1em;
+           text-transform: uppercase; color: #b8b8b2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bc-iem { font-size: calc(12 * var(--u)); font-weight: 800; color: var(--green);
+          text-transform: uppercase; letter-spacing: 0.04em; white-space: nowrap;
+          overflow: hidden; text-overflow: ellipsis; }

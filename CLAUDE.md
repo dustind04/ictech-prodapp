@@ -29,8 +29,9 @@ Four tables: `person`, `channel`, `slot`, `position` (plus `app_setting`, gear c
 
 Slots: 1–6 paired (vocal handheld + IEM), 7–10 mic_only (wireless
 speakers), 11–16 band (instrument seats; IEM/mic optional — mic only
-when they lead/sing). Wall zones: Vocals left, Band middle, Speakers
-right. A person on both a vocal and a speaker slot renders once, with
+when they lead/sing). Wall zones: Vocals left, **Stage** middle (the
+Admin → Stage photo with faces on their spots, band as compact cards
+under it — no mic/MyMix rows for the band), Speakers right. A person on both a vocal and a speaker slot renders once, with
 the vocalists, with a "+ Speaker" callout.
 
 `slot` is the join point — it links to:
