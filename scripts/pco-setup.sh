@@ -35,13 +35,14 @@ CFG=$(docker inspect ictech --format '{{index .Config.Labels "com.docker.compose
 # Match the compose FILE names — the checkout folder itself is called
 # ictech-prodapp, so a bare *prod* matched every box.
 case "$CFG" in
-    *docker-compose.pi.yaml*)   COMPOSE=(-f docker-compose.backstage.yaml -f docker-compose.pi.yaml) ;;
+    *docker-compose.pi.yaml*)   COMPOSE=(-f docker-compose.backstage.yaml -f docker-compose.pi.yaml -f docker-compose.cec.yaml) ;;
     *docker-compose.prod.yaml*) COMPOSE=(-f docker-compose.prod.yaml) ;;
     *)                          COMPOSE=(-f docker-compose.backstage.yaml) ;;
 esac
 # A Raspberry Pi always runs the Pi stack, whatever is running now.
 grep -qi raspberry /proc/device-tree/model 2>/dev/null \
-    && COMPOSE=(-f docker-compose.backstage.yaml -f docker-compose.pi.yaml)
+    && COMPOSE=(-f docker-compose.backstage.yaml -f docker-compose.pi.yaml -f docker-compose.cec.yaml)
+[[ " ${COMPOSE[*]} " == *cec.yaml* ]] && bash scripts/cec-compose.sh
 GIT_SHA=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
 export GIT_SHA
 docker compose "${COMPOSE[@]}" up -d ictech

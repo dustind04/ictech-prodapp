@@ -50,6 +50,7 @@ import importer
 import pco
 import shure_live
 import stageplot
+import tv_cec
 from db import get_db, init_db
 
 
@@ -453,6 +454,7 @@ def register_api_routes(app: Flask) -> None:
         live = shure_live.get(app.config["DATABASE_PATH"])
         console = dm7_live.get(app.config["DATABASE_PATH"])
         _pco_autosync_start(app.config["DATABASE_PATH"])
+        _tv_scheduler_start(app.config["DATABASE_PATH"])
         slots = db.execute(_SLOT_QUERY).fetchall()
         console_map = _ConsoleMap(db)
 
@@ -1094,6 +1096,65 @@ def register_admin_routes(app: Flask) -> None:
             return redirect(url_for("admin_import"))
         flash("Applied " + " and ".join(done) + ".", "success")
         return redirect(url_for("admin_slots"))
+
+    # --- TV power: HDMI-CEC on/off schedule for the Pi's TV ---
+    @app.route("/admin/tv")
+    def admin_tv():
+        db = get_db(db_path)
+        _tv_scheduler_start(db_path)
+        rules = [dict(r) for r in db.execute(
+            "SELECT * FROM tv_schedule ORDER BY weekday, at, action")]
+        log_ = json.loads(_settings(db).get("tv_log") or "[]")
+        return render_template("admin/tv.html", rules=rules, log=log_[::-1],
+                               days=TV_DAYS, available=tv_cec.available(),
+                               adapters=tv_cec.adapters(),
+                               now=datetime.now(CHURCH_TZ).strftime("%A %-I:%M %p"))
+
+    @app.route("/admin/tv/rule", methods=["POST"])
+    def admin_tv_rule_add():
+        db = get_db(db_path)
+        days = [int(d) for d in request.form.getlist("days") if d.isdigit() and 0 <= int(d) <= 6]
+        at = (request.form.get("at") or "").strip()
+        action = request.form.get("action")
+        if not days or not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", at) or action not in ("on", "off"):
+            flash("Pick at least one day, a time and on/off.", "error")
+            return redirect(url_for("admin_tv"))
+        for d in days:
+            db.execute("INSERT OR IGNORE INTO tv_schedule (weekday, at, action) VALUES (?, ?, ?)",
+                       (d, at, action))
+        db.commit()
+        flash(f"TV {action} at {at} added for {', '.join(TV_DAYS[d] for d in days)}.", "success")
+        return redirect(url_for("admin_tv"))
+
+    @app.route("/admin/tv/defaults", methods=["POST"])
+    def admin_tv_defaults():
+        db = get_db(db_path)
+        db.executemany("INSERT OR IGNORE INTO tv_schedule (weekday, at, action) VALUES (?, ?, ?)",
+                       TV_DEFAULTS)
+        db.commit()
+        flash("Added the usual Sunday + Tuesday times.", "success")
+        return redirect(url_for("admin_tv"))
+
+    @app.route("/admin/tv/rule/<int:rule_id>", methods=["POST"])
+    def admin_tv_rule_change(rule_id):
+        db = get_db(db_path)
+        if request.form.get("do") == "delete":
+            db.execute("DELETE FROM tv_schedule WHERE id=?", (rule_id,))
+        else:
+            db.execute("UPDATE tv_schedule SET enabled = 1 - enabled WHERE id=?", (rule_id,))
+        db.commit()
+        return redirect(url_for("admin_tv"))
+
+    @app.route("/admin/tv/test", methods=["POST"])
+    def admin_tv_test():
+        action = request.form.get("action")
+        if action not in ("on", "off", "status"):
+            abort(400)
+        ok, msg = tv_cec.power(action)
+        if action != "status":
+            _tv_log(db_path, action, "manual", ok, msg)
+        flash(msg, "success" if ok else "error")
+        return redirect(url_for("admin_tv"))
 
     # --- Stage: the photo + where each pool / seat is on it ---
     @app.route("/admin/stage")
@@ -1889,6 +1950,77 @@ def _pco_autosync_start(db_path: str) -> None:
                 time.sleep(PCO_SYNC_EVERY)
         _pco_thread = threading.Thread(target=loop, name="pco-sync", daemon=True)
         _pco_thread.start()
+
+
+# =============================================================
+# TV power schedule. A daemon thread checks every 15 s for an enabled
+# rule matching this minute (church time) and sends it over HDMI-CEC
+# once. Only runs where a CEC adapter exists (the Pi).
+# =============================================================
+TV_DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+TV_DEFAULTS = [(6, "07:30", "on"), (6, "13:15", "off"),     # Sunday services
+               (1, "17:45", "on"), (1, "21:30", "off")]     # Tuesday rehearsal
+_tv_thread = None
+_tv_thread_lock = threading.Lock()
+
+
+def _tv_log(db_path: str, action: str, source: str, ok: bool, msg: str) -> None:
+    conn = sqlite3.connect(db_path, timeout=10)
+    conn.row_factory = sqlite3.Row
+    try:
+        entries = json.loads(_settings(conn).get("tv_log") or "[]")[-29:]
+        entries.append({"at": datetime.now(CHURCH_TZ).strftime("%a %b %-d %-I:%M %p"),
+                        "action": action, "source": source, "ok": ok, "msg": msg})
+        _set_setting(conn, "tv_log", json.dumps(entries))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _tv_tick(db_path: str, fired: set, now=None) -> list:
+    """Run every rule due this minute that hasn't run yet; returns what ran."""
+    now = now or datetime.now(CHURCH_TZ)
+    minute = now.strftime("%Y-%m-%d %H:%M")
+    conn = sqlite3.connect(db_path, timeout=10)
+    conn.row_factory = sqlite3.Row
+    try:
+        due = conn.execute("SELECT id, action FROM tv_schedule WHERE enabled=1 "
+                           "AND weekday=? AND at=?",
+                           (now.weekday(), now.strftime("%H:%M"))).fetchall()
+    finally:
+        conn.close()
+    ran = []
+    for r in due:
+        key = (minute, r["id"])
+        if key in fired:
+            continue
+        fired.add(key)
+        ok, msg = tv_cec.power(r["action"])
+        _tv_log(db_path, r["action"], "schedule", ok, msg)
+        ran.append((r["action"], ok))
+    for k in [k for k in fired if k[0] != minute]:
+        fired.discard(k)
+    return ran
+
+
+def _tv_scheduler_start(db_path: str) -> None:
+    global _tv_thread
+    if not tv_cec.available():
+        return
+    with _tv_thread_lock:
+        if _tv_thread is not None:
+            return
+
+        def loop():
+            fired: set = set()
+            while True:
+                try:
+                    _tv_tick(db_path, fired)
+                except Exception:
+                    log.exception("TV schedule tick failed")
+                time.sleep(15)
+        _tv_thread = threading.Thread(target=loop, name="tv-schedule", daemon=True)
+        _tv_thread.start()
 
 
 _PCO_LIVE = {"at": 0.0, "data": None}
