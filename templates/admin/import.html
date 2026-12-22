@@ -39,6 +39,17 @@
           Auto-sync <span class="hint">(every 10 min when the plan changes; never during a service)</span>
         </label>
       </div>
+      {% if pco.service_type_id and pco.service_types | length > 1 %}
+        <p class="muted" style="margin:6px 0">Also watch for special services (e.g. a separate
+          "Christmas Eve" service type) — the next plan with a service, in any of these, becomes "this week":</p>
+        <div class="form-row" style="flex-wrap:wrap; gap:4px 18px">
+          {% for t in pco.service_types if t.id != pco.service_type_id %}
+            <label style="flex:0 0 auto; font-weight:500">
+              <input type="checkbox" name="extra_types" value="{{ t.id }}" {{ 'checked' if t.id in pco.extra_types }}> {{ t.name }}
+            </label>
+          {% endfor %}
+        </div>
+      {% endif %}
       {% if pco.teams %}
         <p class="muted" style="margin:6px 0">Teams to pull (others — greeters, kids… — are ignored):</p>
         <div class="form-row" style="flex-wrap:wrap; gap:4px 18px">
@@ -55,6 +66,11 @@
       <form method="post" action="{{ url_for('admin_pco_preview') }}" style="margin-top:10px">
         <button type="submit" class="btn-primary">Preview this week from Planning Center</button>
       </form>
+    {% endif %}
+    {% if pco.upcoming %}
+      <p class="muted" style="margin-top:10px"><strong>Coming up (from Planning Center):</strong>
+        {% for u in pco.upcoming %}{{ u.when }} — {{ u.label }}{{ ' · ' if not loop.last }}{% endfor %}
+        {% if pco.current_plan %}<br>"This week" = <strong>{{ pco.current_plan.dates }}{% if pco.current_plan.title %} · {{ pco.current_plan.title }}{% endif %}</strong>{% endif %}</p>
     {% endif %}
     <p class="muted" style="margin-top:8px">
       {% if pco.plan %}Last applied: {% if pco.plan.url %}<a href="{{ pco.plan.url }}" target="_blank" rel="noopener">{{ pco.plan.dates }}{% if pco.plan.title %} · {{ pco.plan.title }}{% endif %}</a>{% else %}{{ pco.plan.dates }}{% endif %}

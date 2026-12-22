@@ -514,8 +514,12 @@ def register_api_routes(app: Flask) -> None:
                  "ratio": layout["ratio"] if layout else 0.62,
                  "markers": [{k: m.get(k) for k in ("x", "y", "name", "photo_url", "ring")}
                              for m in _stageview_markers(db, layout)]}
+        sched = _pco_schedule(app.config["DATABASE_PATH"])
         return jsonify({"slots": rows, "leader": _current_leader(db),
                         "stage": stage,
+                        "schedule": {"windows": [{k: w[k] for k in ("label", "start_ms", "end_ms")}
+                                                 for w in sched["windows"]],
+                                     "service_label": sched["service_label"]} if sched else None,
                         "console": console.state(),
                         "mixers": mixers,
                         "version": os.environ.get("ICTECH_VERSION", "unknown"),
@@ -1038,7 +1042,10 @@ def register_admin_routes(app: Flask) -> None:
             _set_setting(db, "pco_team_ids",
                          ",".join(request.form.getlist("team_ids")) or "none")
         _set_setting(db, "pco_auto", "1" if request.form.get("auto") else "0")
+        extra = [t for t in request.form.getlist("extra_types") if t and t != st]
+        _set_setting(db, "pco_extra_types", ",".join(extra) or None)
         db.commit()
+        _PCO_SCHED["at"] = 0.0                 # re-read times with the new types
         flash("Planning Center settings saved.", "success")
         return redirect(url_for("admin_import"))
 
@@ -1046,7 +1053,7 @@ def register_admin_routes(app: Flask) -> None:
     def admin_pco_preview():
         db = get_db(db_path)
         try:
-            tplan = _pco_build(db)
+            tplan = _pco_build(db, db_path)
         except pco.PCOError as exc:
             flash(str(exc), "error")
             return redirect(url_for("admin_import"))
@@ -1112,8 +1119,17 @@ def register_admin_routes(app: Flask) -> None:
         _tv_scheduler_start(db_path)
         rules = [dict(r) for r in db.execute(
             "SELECT * FROM tv_schedule ORDER BY weekday, at, action")]
-        log_ = json.loads(_settings(db).get("tv_log") or "[]")
+        st_ = _settings(db)
+        log_ = json.loads(st_.get("tv_log") or "[]")
+        follow = st_.get("tv_follow_pco") == "1"
+        pco_events = []
+        if pco.configured():
+            now_ms = time.time() * 1000
+            pco_events = [{"action": a, "when": datetime.fromtimestamp(t / 1000, CHURCH_TZ)
+                           .strftime("%a %b %-d · %-I:%M %p")}
+                          for t, a in _tv_pco_events(_pco_schedule(db_path)) if t > now_ms][:6]
         return render_template("admin/tv.html", rules=rules, log=log_[::-1],
+                               follow=follow, pco_linked=pco.configured(), pco_events=pco_events,
                                days=TV_DAYS, available=tv_cec.available(),
                                adapters=tv_cec.adapters(),
                                now=datetime.now(CHURCH_TZ).strftime("%A %-I:%M %p"))
@@ -1150,6 +1166,13 @@ def register_admin_routes(app: Flask) -> None:
             db.execute("DELETE FROM tv_schedule WHERE id=?", (rule_id,))
         else:
             db.execute("UPDATE tv_schedule SET enabled = 1 - enabled WHERE id=?", (rule_id,))
+        db.commit()
+        return redirect(url_for("admin_tv"))
+
+    @app.route("/admin/tv/follow", methods=["POST"])
+    def admin_tv_follow():
+        db = get_db(db_path)
+        _set_setting(db, "tv_follow_pco", "1" if request.form.get("follow") else "0")
         db.commit()
         return redirect(url_for("admin_tv"))
 
@@ -1775,12 +1798,16 @@ def _update_status() -> dict | None:
     return status
 
 
-def _schedule_status(now=None) -> dict:
+def _schedule_status(now=None, sched=None) -> dict:
     """Python port of the wall's week clock: what's next (or live) and
     when. Sundays 9:00/11:00 (70 min on paper, +5 grace), Tuesday
     rehearsal 6:30–9:00 PM. Returns label/mode plus epoch millis so the
     page can tick client-side between refreshes."""
     now = now or datetime.now(CHURCH_TZ)
+    if sched and sched.get("windows"):
+        st_ = _schedule_from_windows(sched["windows"], now)
+        if st_:
+            return st_
 
     def at(d, h, m):
         return d.replace(hour=h, minute=m, second=0, microsecond=0)
@@ -1852,7 +1879,103 @@ def _pco_team_ids(s: dict, team_list=None):
     return pco.default_team_ids(team_list) if team_list is not None else None
 
 
-def _pco_build(db) -> dict:
+# =============================================================
+# Service times from Planning Center. Every plan carries its service
+# and rehearsal times, so a Christmas Eve plan on a Thursday is simply
+# "the next service": the wall countdown, the go-time pulse, the crew
+# sync, Service Live and the TV schedule all read this. Without PCO
+# everything falls back to the fixed Sunday / Tuesday rules.
+# =============================================================
+_PCO_SCHED = {"at": 0.0, "data": None}
+_PCO_SCHED_LOCK = threading.Lock()
+_ORD = ["1st", "2nd", "3rd", "4th", "5th"]
+
+
+def _pco_schedule(db_path: str) -> dict | None:
+    """{plans, current_plan, windows, service_day, service_label} from
+    the primary service type plus any 'also watch' types; cached 2 min.
+    None when Planning Center isn't linked / reachable."""
+    with _PCO_SCHED_LOCK:
+        if time.time() - _PCO_SCHED["at"] < 120:
+            return _PCO_SCHED["data"]
+        data = None
+        try:
+            if pco.configured():
+                conn = sqlite3.connect(db_path, timeout=5)
+                conn.row_factory = sqlite3.Row
+                try:
+                    st_ = _settings(conn)
+                finally:
+                    conn.close()
+                types = [t for t in [st_.get("pco_service_type_id")]
+                         + (st_.get("pco_extra_types") or "").split(",") if t]
+                if types:
+                    data = _build_schedule(types, datetime.now(CHURCH_TZ))
+        except pco.PCOError as exc:
+            log.warning("Planning Center schedule: %s", exc)
+            data = _PCO_SCHED["data"]            # keep the last good one
+        _PCO_SCHED.update(at=time.time(), data=data)
+        return data
+
+
+def _build_schedule(types: list, now: datetime) -> dict | None:
+    plans = []
+    for t in dict.fromkeys(types):
+        plans += pco.upcoming_plans(t, now.date())
+    now_ms = now.timestamp() * 1000
+    windows = []
+    for p in plans:
+        services = [t for t in p["times"] if t["type"] == "service"]
+        first_day = (datetime.fromtimestamp(services[0]["start_ms"] / 1000, CHURCH_TZ)
+                     if services else None)
+        special = first_day is not None and first_day.weekday() != 6
+        for i, t in enumerate(services):
+            label = f"{_ORD[i] if i < 5 else str(i + 1)} service" if len(services) > 1 else "Service"
+            if special:
+                label = f"{p['title'] or 'Special service'} · {label}"
+            windows.append({"label": label, "start_ms": t["start_ms"], "end_ms": t["end_ms"],
+                            "type": "service", "plan_id": p["id"]})
+        for t in p["times"]:
+            if t["type"] == "rehearsal":
+                windows.append({"label": "Rehearsal", "start_ms": t["start_ms"],
+                                "end_ms": t["end_ms"], "type": "rehearsal", "plan_id": p["id"]})
+    horizon = now_ms + 21 * 86400 * 1000
+    windows = sorted((w for w in windows if w["end_ms"] > now_ms - 3600 * 1000
+                      and w["start_ms"] < horizon), key=lambda w: w["start_ms"])
+    # This week's plan = the one whose last service hasn't finished (+30 min).
+    def last_service(p):
+        sv = [t["end_ms"] for t in p["times"] if t["type"] == "service"]
+        return max(sv) if sv else None
+    live_plans = sorted((p for p in plans if last_service(p) and last_service(p) + 1800 * 1000 > now_ms),
+                        key=lambda p: min(t["start_ms"] for t in p["times"] if t["type"] == "service"))
+    current = live_plans[0] if live_plans else None
+    day = None
+    if current:
+        first = min(t["start_ms"] for t in current["times"] if t["type"] == "service")
+        day = datetime.fromtimestamp(first / 1000, CHURCH_TZ)
+    return {"plans": plans, "current_plan": current, "windows": windows,
+            "service_day": day.date().isoformat() if day else None,
+            "service_label": day.strftime("%A, %B %-d") if day else None}
+
+
+def _schedule_from_windows(windows: list, now: datetime) -> dict | None:
+    now_ms = now.timestamp() * 1000
+    for w in windows:
+        if w["start_ms"] <= now_ms < w["end_ms"]:
+            return {"mode": "live", "label": w["label"], "start_ms": w["start_ms"]}
+        if w["end_ms"] <= now_ms < w["end_ms"] + 5 * 60 * 1000:
+            return {"mode": "over", "label": w["label"], "start_ms": w["start_ms"]}
+    nxt = next((w for w in windows if w["start_ms"] > now_ms), None)
+    return {"mode": "wait", "label": nxt["label"], "target_ms": nxt["start_ms"]} if nxt else None
+
+
+def _service_day(sched) -> datetime:
+    if sched and sched.get("service_day"):
+        return datetime.fromisoformat(sched["service_day"]).replace(tzinfo=CHURCH_TZ)
+    return _service_sunday()
+
+
+def _pco_build(db, db_path: str | None = None) -> dict:
     """Fetch this week's plan and turn it into a tech plan (same shape
     the PDF import previews), stamped with what it came from."""
     s = _settings(db)
@@ -1862,7 +1985,14 @@ def _pco_build(db) -> dict:
     team_ids = _pco_team_ids(s)
     if team_ids is None:
         team_ids = pco.default_team_ids(pco.teams(st))
-    parsed, meta = pco.fetch_parsed(st, team_ids, _service_sunday().date())
+    sched = _pco_schedule(db_path) if db_path else None
+    plan = sched["current_plan"] if sched else None
+    use_st = plan["service_type_id"] if plan else st
+    if use_st != st:
+        # Teams are per service type: carry the ticked teams over by name.
+        names = {t["name"].lower() for t in pco.teams(st) if t["id"] in set(team_ids)}
+        team_ids = [t["id"] for t in pco.teams(use_st) if t["name"].lower() in names]
+    parsed, meta = pco.fetch_parsed(use_st, team_ids, _service_day(sched).date(), plan=plan)
     tplan = importer.build_tech_plan(db, parsed)
     tplan["pco"] = {"fingerprint": pco.fingerprint(parsed), **meta}
     return tplan
@@ -1884,10 +2014,18 @@ def _pco_context(db) -> dict:
            "auto": s.get("pco_auto") == "1", "applied_at": s.get("pco_applied_at"),
            "checked_at": s.get("pco_checked_at"), "status": s.get("pco_status"),
            "plan": json.loads(s["pco_plan"]) if s.get("pco_plan") else None,
-           "service_types": [], "teams": [], "team_ids": [], "error": None}
+           "service_types": [], "teams": [], "team_ids": [], "error": None,
+           "extra_types": [t for t in (s.get("pco_extra_types") or "").split(",") if t]}
     if not ctx["configured"]:
         return ctx
     try:
+        from flask import current_app as _ca
+        sched = _pco_schedule(_ca.config["DATABASE_PATH"]) if ctx["service_type_id"] else None
+        ctx["upcoming"] = [{"label": w["label"],
+                            "when": datetime.fromtimestamp(w["start_ms"] / 1000, CHURCH_TZ)
+                                    .strftime("%a %b %-d · %-I:%M %p")}
+                           for w in (sched or {}).get("windows", [])[:8]]
+        ctx["current_plan"] = (sched or {}).get("current_plan")
         ctx["service_types"] = pco.service_types()
         if ctx["service_type_id"]:
             ctx["teams"] = pco.teams(ctx["service_type_id"])
@@ -1905,7 +2043,7 @@ def _pco_autosync_once(db_path: str, now=None) -> str:
         s = _settings(conn)
         if s.get("pco_auto") != "1" or not pco.configured() or not s.get("pco_service_type_id"):
             return "off"
-        if _schedule_status(now)["mode"] != "wait":
+        if _schedule_status(now, _pco_schedule(db_path))["mode"] != "wait":
             return "held: service/rehearsal in progress"
 
         def stamp(status):
@@ -1914,7 +2052,7 @@ def _pco_autosync_once(db_path: str, now=None) -> str:
                             ON CONFLICT(key) DO UPDATE SET value=excluded.value""")
             conn.commit()
         try:
-            tplan = _pco_build(conn)
+            tplan = _pco_build(conn, db_path)
         except pco.PCOError as exc:
             stamp(f"error: {exc}")
             return "error"
@@ -1985,6 +2123,24 @@ def _tv_log(db_path: str, action: str, source: str, ok: bool, msg: str) -> None:
         conn.close()
 
 
+def _tv_pco_events(sched) -> list:
+    """(epoch_ms, action) from Planning Center times: on 90 min before
+    the first service/rehearsal of a cluster, standby 60 min after its
+    last one (times within 3 h of each other are one cluster — the TV
+    stays on between the 9:00 and 11:00)."""
+    out, cluster = [], []
+    for w in sorted((sched or {}).get("windows", []), key=lambda w: w["start_ms"]):
+        if cluster and w["start_ms"] - max(c["end_ms"] for c in cluster) > 3 * 3600 * 1000:
+            out += [(cluster[0]["start_ms"] - 90 * 60000, "on"),
+                    (max(c["end_ms"] for c in cluster) + 60 * 60000, "off")]
+            cluster = []
+        cluster.append(w)
+    if cluster:
+        out += [(cluster[0]["start_ms"] - 90 * 60000, "on"),
+                (max(c["end_ms"] for c in cluster) + 60 * 60000, "off")]
+    return out
+
+
 def _tv_tick(db_path: str, fired: set, now=None) -> list:
     """Run every rule due this minute that hasn't run yet; returns what ran."""
     now = now or datetime.now(CHURCH_TZ)
@@ -2006,6 +2162,20 @@ def _tv_tick(db_path: str, fired: set, now=None) -> list:
         ok, msg = tv_cec.power(r["action"])
         _tv_log(db_path, r["action"], "schedule", ok, msg)
         ran.append((r["action"], ok))
+    conn = sqlite3.connect(db_path, timeout=10)
+    try:
+        follow = conn.execute("SELECT value FROM app_setting WHERE key='tv_follow_pco'").fetchone()
+    finally:
+        conn.close()
+    if follow and follow[0] == "1":
+        for at_ms, action in _tv_pco_events(_pco_schedule(db_path)):
+            at = datetime.fromtimestamp(at_ms / 1000, CHURCH_TZ)
+            key = (minute, "pco-" + action)
+            if at.strftime("%Y-%m-%d %H:%M") == minute and key not in fired:
+                fired.add(key)
+                ok, msg = tv_cec.power(action)
+                _tv_log(db_path, action, "planning center", ok, msg)
+                ran.append((action, ok))
     for k in [k for k in fired if k[0] != minute]:
         fired.discard(k)
     return ran
@@ -2055,7 +2225,10 @@ def _pco_live_cached() -> dict:
             out["error"] = "Pick a service type in Admin → Import → Planning Center."
         elif out["configured"]:
             try:
-                out.update(pco.live_now(st, _service_sunday().date()))
+                sched = _pco_schedule(current_app.config["DATABASE_PATH"])
+                plan = sched["current_plan"] if sched else None
+                out.update(pco.live_now(plan["service_type_id"] if plan else st,
+                                        _service_day(sched).date(), plan=plan))
             except pco.PCOError as exc:
                 out["error"] = str(exc)
         _PCO_LIVE.update(at=time.time(), data=out)
@@ -2258,8 +2431,10 @@ def _dashboard_context(db, config: dict) -> dict:
             "SELECT * FROM mymix_mixer ORDER BY sort_order").fetchall()
     if "thisweek" in types:
         ctx["leader"] = _current_leader(db)
-        ctx["schedule"] = _schedule_status()
-        ctx["service_date"] = _service_sunday().strftime("%A, %B %-d")
+        from flask import current_app as _ca
+        sched = _pco_schedule(_ca.config["DATABASE_PATH"])
+        ctx["schedule"] = _schedule_status(sched=sched)
+        ctx["service_date"] = _service_day(sched).strftime("%A, %B %-d")
     if "servicelive" in types:
         ctx["pco_live"] = _pco_live_cached()
     if "stageview" in types:

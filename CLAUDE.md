@@ -89,7 +89,7 @@ These paths are exhausted. The Flask rewrite is the correct direction.
 
 ## Stakeholders
 
-- **Dave Hunsberger** — Tech Director, system owner. Produces three files each week: a Stage Layout PDF, an Input List `.xlsx` (FOH patch w/ MyMix channel assignments), and a Backstage Mic Board `.xlsx` (singer-facing rack info). Crew/band/leader come from Planning Center directly (`pco.py` feeds `importer.build_tech_plan`, the same path as the old Tech Report PDF); token in `.env` (`ICTECH_PCO_APP_ID`/`_SECRET`), never the DB.
+- **Dave Hunsberger** — Tech Director, system owner. Produces three files each week: a Stage Layout PDF, an Input List `.xlsx` (FOH patch w/ MyMix channel assignments), and a Backstage Mic Board `.xlsx` (singer-facing rack info). Crew/band/leader come from Planning Center directly (`pco.py` feeds `importer.build_tech_plan`, the same path as the old Tech Report PDF); token in `.env` (`ICTECH_PCO_APP_ID`/`_SECRET`), never the DB. Service times (countdown, go-time, "this week" plan, TV power) come from PCO plan times — not hard-coded Sundays — so one-off services like Christmas Eve just work; `_pco_schedule()` in app.py.
 - **Pete** — FOH / sound engineer.
 
 ## Working style

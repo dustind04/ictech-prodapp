@@ -316,8 +316,16 @@ rack slots aren't in Planning Center.
    service/rehearsal until it ends. Last result shows on the Import
    page. `ICTECH_PCO_AUTOSYNC=0` disables the thread entirely.
 
-"This week" = the first plan dated on/after the wall's service Sunday
-(rolls over Sunday 12:30 PM). Declined people are skipped.
+**Service times come from Planning Center.** Each plan's service and
+rehearsal times drive the wall countdown and service date, the go-time
+pulse, which plan the crew sync and Service Live read, and (optionally)
+the TV schedule. "This week" = the next plan whose last service hasn't
+ended (+30 min), whatever day it's on — so a Thursday Christmas Eve
+plan takes over automatically. If special services live in their own
+service type, tick it under "Also watch for special services" on the
+Import page; the page lists what's coming up. Without Planning Center
+it falls back to Sundays 9/11 + Tuesday rehearsal. Declined people are
+skipped.
 
 ## Security posture
 
