@@ -6,7 +6,7 @@
   <div>
     <h1 class="page-title">Slot assignments</h1>
     <p class="page-lead">Slots 1–6: vocalist handheld + IEM (charger bank). Slots 7–10: wireless speaker mics. Seats 11–16: band members — instrument, optional IEM/mic.
-      Auto-clears every Sunday at 1 PM; the button empties it now.</p>
+      Auto-clears every Sunday at 1 PM; the button empties it now. Anything you change here is 📌 kept — automatic Drive / Planning Center updates won't overwrite it until the clear.</p>
   </div>
   <div>
     <form method="post" action="{{ url_for('admin_slots_clear') }}" style="display:inline">
@@ -15,6 +15,11 @@
         Clear the week
       </button>
     </form>
+    {% if manual %}
+    <form method="post" action="{{ url_for('admin_slots_release') }}" style="display:inline">
+      <button type="submit" class="btn-secondary" title="Let Drive / Planning Center updates change the 📌 slots again">Release hand edits</button>
+    </form>
+    {% endif %}
     <a class="btn-secondary" href="{{ url_for('admin_index') }}">← Admin</a>
   </div>
 </div>
@@ -48,6 +53,7 @@
     <div class="slot-edit {{ slot.kind }}">
       <div class="slot-edit-header">
         <span class="slot-edit-num">{{ 'Slot' if slot.kind in ('paired', 'mic_only') else 'Seat' }} {{ '%02d' % slot.bank_order }}</span>
+        {% if manual.get(slot.slot_id) %}<span class="badge" title="Set by hand — automatic updates won't change it until the weekly clear">📌 hand edit</span>{% endif %}
         <span class="badge badge-{{ slot.kind }}">{{ {'paired': 'paired', 'mic_only': 'mic-only', 'band': 'band', 'tech': 'tech'}.get(slot.kind, slot.kind) }}</span>
       </div>
       {% if slot.kind == 'band' %}

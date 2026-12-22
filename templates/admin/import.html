@@ -94,6 +94,29 @@
 </section>
 
 <section class="form-card">
+  <h2>Input List from Google Drive</h2>
+  <p class="muted">Every 10 minutes the app looks in this folder for the Input List dated for the
+    service driving the dash (name it like <code>26.12.26_InputList.xlsx</code>, day.month.year) and
+    applies it when it's new or changed. Lists for later services wait until theirs is next — or until
+    you pick that service under "Driving the dash". Your hand edits on Slots are kept.
+    The folder must be shared "Anyone with the link".</p>
+  <form method="post" action="{{ url_for('admin_drive') }}" class="form-row" style="align-items:end">
+    <label style="flex:1">Drive folder link
+      <input name="folder" value="{{ 'https://drive.google.com/drive/folders/' ~ pco.drive_folder if pco.drive_folder else '' }}"
+             placeholder="https://drive.google.com/drive/folders/…">
+    </label>
+    <label>&nbsp;<button type="submit" class="btn-primary">Save &amp; check now</button></label>
+  </form>
+  {% if pco.drive_folder %}
+  <form method="post" action="{{ url_for('admin_drive') }}" style="margin-top:8px">
+    <input type="hidden" name="force" value="1">
+    <button type="submit" class="btn-secondary">Re-apply now</button>
+    <span class="muted" style="margin-left:8px">{{ pco.drive_status or 'not checked yet' }}{% if pco.drive_checked_at %} · checked {{ pco.drive_checked_at }}{% endif %}</span>
+  </form>
+  {% endif %}
+</section>
+
+<section class="form-card">
   <h2>Load the week</h2>
   <form method="post" action="{{ url_for('admin_import_preview') }}" enctype="multipart/form-data">
     <div class="form-row">

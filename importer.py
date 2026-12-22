@@ -342,6 +342,23 @@ def build_plan(db, parsed: dict) -> dict:
         if a:
             plan["assignments"].append(a)
 
+    # Band packs: Mic Assign rows that aren't a vocal/wireless row
+    # ("Dave Elec L → Pack 6"). Remembered by first name and put on
+    # whoever holds a band seat — the crew comes from Planning Center,
+    # which may list Dave on a different instrument than the sheet.
+    used = {_person_key(e["instrument"]) for e in vocals[:len(PAIRED_SLOTS)] + misc[:len(MIC_ONLY_SLOTS)]}
+    plan["band_packs"] = []
+    for key, extra in parsed["assign"].items():
+        if key in used or not extra.get("pack"):
+            continue
+        words = key.split()
+        iem = _match_iem(channels, extra["pack"])
+        if iem is None:
+            plan["warnings"].append(f"Band pack '{extra['pack']}' ({key}): no matching IEM channel.")
+            continue
+        plan["band_packs"].append({"name": words[0], "hint": " ".join(words[1:]),
+                                   "iem_channel_id": iem["id"], "iem": iem["label"]})
+
     if len(vocals) > len(PAIRED_SLOTS):
         plan["warnings"].append(
             f"{len(vocals) - len(PAIRED_SLOTS)} vocalist row(s) beyond slot 6 ignored.")
@@ -395,6 +412,14 @@ def apply_plan(db, plan: dict) -> int:
             (a["person_id"], a["mic_channel_id"], a["iem_channel_id"],
              a["position_id"], a["mymix"], a["slot_id"]),
         )
+
+    if "band_packs" in plan:
+        import json as _json
+        db.execute("INSERT INTO app_setting (key, value) VALUES ('band_packs', ?) "
+                   "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                   (_json.dumps(plan["band_packs"]),))
+        apply_band_packs(db)
+    restore_manual(db)
 
     # Backline tech tables are weekly truth: full replace on each apply.
     tech = plan.get("tech") or {}
@@ -641,6 +666,54 @@ def _fill_open_tiles(db, people: list, kind: str) -> None:
         seated.add(pid)
 
 
+MANUAL_FIELDS = ("person_id", "mic_channel_id", "iem_channel_id", "position_id",
+                 "mymix_channel", "label", "pc_role")
+
+
+def restore_manual(db) -> None:
+    """Re-apply hand edits from Admin → Slots on top of whatever an
+    automatic import just wrote. A person placed by hand is taken off
+    any other seat of the same kind the import put them on (Dave moved
+    to Elec by hand doesn't also stay on Acous)."""
+    import json as _json
+    rows = db.execute("SELECT id, kind, manual FROM slot WHERE archived=0 "
+                      "AND manual IS NOT NULL AND manual != ''").fetchall()
+    for sid, kind, raw in rows:
+        try:
+            m = {k: v for k, v in _json.loads(raw).items() if k in MANUAL_FIELDS}
+        except ValueError:
+            continue
+        if not m:
+            continue
+        db.execute(f"UPDATE slot SET {', '.join(f'{k}=?' for k in m)} WHERE id=?",
+                   (*m.values(), sid))
+        if m.get("person_id"):
+            db.execute("UPDATE slot SET person_id=NULL, pc_role=NULL WHERE kind=? AND id!=? "
+                       "AND person_id=? AND archived=0 AND (manual IS NULL OR manual NOT LIKE ?)",
+                       (kind, sid, m["person_id"], '%"person_id"%'))
+
+
+def apply_band_packs(db) -> None:
+    """Put the Input List's band packs on whoever holds a band seat now,
+    matched by first name (the sheet's instrument word breaks ties)."""
+    import json as _json
+    row = db.execute("SELECT value FROM app_setting WHERE key='band_packs'").fetchone()
+    packs = _json.loads(row[0]) if row and row[0] else []
+    if not packs:
+        return
+    seats = db.execute("""SELECT s.id, s.label, p.display_name, p.nickname FROM slot s
+                          JOIN person p ON p.id = s.person_id
+                          WHERE s.kind='band' AND s.archived=0""").fetchall()
+    for s_ in seats:
+        first = ((s_[3] or s_[2] or "").split() or [""])[0].lower()
+        hits = [b for b in packs if b["name"] == first]
+        if not hits:
+            continue
+        best = next((b for b in hits if b["hint"] and b["hint"].split()[0][:4] in (s_[1] or "").lower()), hits[0])
+        db.execute("UPDATE slot SET iem_channel_id=? WHERE id=?", (best["iem_channel_id"], s_[0]))
+    restore_manual(db)
+
+
 def apply_tech_plan(db, plan: dict) -> int:
     """Write tech seats, band assignments, weekly PC roles, the leader.
 
@@ -693,6 +766,8 @@ def apply_tech_plan(db, plan: dict) -> int:
         db.execute("INSERT INTO app_setting (key, value) VALUES ('leader_person_id', ?) "
                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                    (str(plan["leader"]["person_id"]),))
+    apply_band_packs(db)
+    restore_manual(db)
     for key, value in (("tech_report_source", plan.get("date")), ("tech_report_at", None)):
         db.execute("INSERT INTO app_setting (key, value) "
                    "VALUES (?, COALESCE(?, datetime('now'))) "

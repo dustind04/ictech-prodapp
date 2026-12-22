@@ -17,6 +17,7 @@ doesn't warrant the file structure.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -46,6 +47,7 @@ import segno
 from werkzeug.utils import secure_filename
 
 import dm7_live
+import drive_inputlist
 import importer
 import pco
 import shure_live
@@ -1065,6 +1067,20 @@ def register_admin_routes(app: Flask) -> None:
               "Back to automatic: dashboards follow the next service.", "success")
         return redirect(url_for("admin_import"))
 
+    @app.route("/admin/drive", methods=["POST"])
+    def admin_drive():
+        db = get_db(db_path)
+        if "folder" in request.form:
+            raw = (request.form.get("folder") or "").strip()
+            if raw and not drive_inputlist.folder_id(raw):
+                flash("That doesn't look like a Google Drive folder link.", "error")
+                return redirect(url_for("admin_import"))
+            _set_setting(db, "drive_folder", drive_inputlist.folder_id(raw))
+            db.commit()
+        status = _drive_sync_once(db_path, force=bool(request.form.get("force")))
+        flash(f"Drive: {status}", "error" if status.startswith("error") else "success")
+        return redirect(url_for("admin_import"))
+
     @app.route("/admin/pco/preview", methods=["POST"])
     def admin_pco_preview():
         db = get_db(db_path)
@@ -1477,6 +1493,15 @@ def register_admin_routes(app: Flask) -> None:
         flash("Week cleared — every seat is empty, inventory untouched.", "success")
         return redirect(url_for("admin_slots"))
 
+    @app.route("/admin/slots/release", methods=["POST"])
+    def admin_slots_release():
+        """Forget hand edits: the next automatic import may change them."""
+        db = get_db(db_path)
+        db.execute("UPDATE slot SET manual=NULL")
+        db.commit()
+        flash("Hand edits released — the next Drive / Planning Center update can change them.", "success")
+        return redirect(url_for("admin_slots"))
+
     @app.route("/admin/slots")
     def admin_slots():
         db = get_db(db_path)
@@ -1501,9 +1526,12 @@ def register_admin_routes(app: Flask) -> None:
             "SELECT id, label FROM position WHERE archived=0 ORDER BY label"
         ).fetchall()
         leader = _current_leader(db)
+        manual = {r[0]: r[1] for r in db.execute(
+            "SELECT id, manual FROM slot WHERE manual IS NOT NULL AND manual NOT IN ('', '{}')")}
         return render_template(
             "admin/slots.html",
             slots=slots,
+            manual=manual,
             people=people,
             handhelds=handhelds,
             beltpacks=beltpacks,
@@ -1569,13 +1597,22 @@ def register_admin_routes(app: Flask) -> None:
                    slot["position_id"], slot["mymix_channel"], slot["label"], slot["pc_role"])
             if new == old:
                 continue
+            # Hand edits stick: remember each changed field so automatic
+            # imports (Drive, Planning Center) re-apply it afterwards.
+            try:
+                manual = json.loads(slot["manual"] or "{}")
+            except ValueError:
+                manual = {}
+            for k, a, b in zip(importer.MANUAL_FIELDS, new, old):
+                if a != b:
+                    manual[k] = a
             db.execute(
                 """UPDATE slot SET
                      person_id=?, mic_channel_id=?, iem_channel_id=?, position_id=?,
-                     mymix_channel=?, label=?, pc_role=?,
+                     mymix_channel=?, label=?, pc_role=?, manual=?,
                      updated_at=datetime('now')
                    WHERE id=?""",
-                (*new, slot["id"]),
+                (*new, json.dumps(manual), slot["id"]),
             )
             changed += 1
         db.commit()
@@ -2090,7 +2127,9 @@ def _pco_mark_applied(db, meta: dict) -> None:
 def _pco_context(db) -> dict:
     """Everything the import page's Planning Center card shows."""
     s = _settings(db)
-    ctx = {"configured": pco.configured(), "service_type_id": s.get("pco_service_type_id"),
+    ctx = {"drive_folder": _drive_folder(s), "drive_status": s.get("drive_status"),
+           "drive_checked_at": s.get("drive_checked_at"),
+           "configured": pco.configured(), "service_type_id": s.get("pco_service_type_id"),
            "auto": s.get("pco_auto") == "1", "applied_at": s.get("pco_applied_at"),
            "checked_at": s.get("pco_checked_at"), "status": s.get("pco_status"),
            "plan": json.loads(s["pco_plan"]) if s.get("pco_plan") else None,
@@ -2160,6 +2199,81 @@ def _pco_autosync_once(db_path: str, now=None) -> str:
         conn.close()
 
 
+# =============================================================
+# Weekly Input List from Dave's shared Google Drive folder. Every sync
+# pass: find the file dated for the plan driving the dash (next service,
+# or the one pinned on the Import page) and apply it when it's new or
+# changed. Files for later services wait until theirs is up. Hand edits
+# on Admin → Slots still win (importer.restore_manual).
+# =============================================================
+def _drive_folder(s: dict) -> str | None:
+    return drive_inputlist.folder_id(s.get("drive_folder") or os.environ.get("ICTECH_DRIVE_FOLDER"))
+
+
+def _drive_sync_once(db_path: str, now=None, force: bool = False) -> str:
+    conn = sqlite3.connect(db_path, timeout=10)
+    conn.row_factory = sqlite3.Row
+    try:
+        s = _settings(conn)
+        fid = _drive_folder(s)
+        if not fid:
+            return "off"
+
+        def stamp(status):
+            _set_setting(conn, "drive_status", status)
+            _set_setting(conn, "drive_checked_at",
+                         datetime.now(CHURCH_TZ).strftime("%a %b %-d %-I:%M %p"))
+            conn.commit()
+            return status
+        sched = _pco_schedule(db_path)
+        cur = (sched or {}).get("current_plan")
+        if not cur:
+            return stamp("waiting: no upcoming Planning Center service")
+        if not force and _schedule_status(now, sched)["mode"] != "wait":
+            return "held: service/rehearsal in progress"
+        days = sorted({datetime.fromtimestamp(t["start_ms"] / 1000, CHURCH_TZ).date()
+                       for t in cur["times"] if t["type"] == "service"})
+        if not days and cur.get("sort_date"):
+            days = [datetime.fromisoformat(cur["sort_date"].replace("Z", "+00:00"))
+                    .astimezone(CHURCH_TZ).date()]
+        label = cur.get("dates") or (days[0].strftime("%b %-d") if days else "")
+        try:
+            f = drive_inputlist.match_file(drive_inputlist.list_folder(fid), days,
+                                           datetime.now(CHURCH_TZ).date())
+            if f is None:
+                return stamp(f"no Input List for {label} yet")
+            data = drive_inputlist.download(f["id"])
+        except drive_inputlist.DriveError as exc:
+            return stamp(f"error: {exc}")
+        sha = hashlib.sha256(data).hexdigest()
+        try:
+            last = json.loads(s.get("drive_applied") or "{}")
+        except ValueError:
+            last = {}
+        cleared_since = (s.get("week_cleared_at") or "") > (last.get("at") or "")
+        if not force and last.get("sha") == sha and last.get("plan") == cur["id"] and not cleared_since:
+            return stamp(f"up to date: {f['title']} → {label}")
+        try:
+            plan = importer.build_plan(conn, importer.parse_workbook(data))
+        except Exception as exc:
+            return stamp(f"error reading {f['title']}: {exc}")
+        if last.get("plan") and last["plan"] != cur["id"]:
+            # A new service (Christmas Eve → Sunday): last service's hand
+            # edits don't carry over.
+            conn.execute("UPDATE slot SET manual=NULL")
+        importer.apply_plan(conn, plan)
+        stamp_at = conn.execute("SELECT datetime('now')").fetchone()[0]
+        _set_setting(conn, "drive_applied", json.dumps(
+            {"sha": sha, "plan": cur["id"], "file": f["title"], "at": stamp_at}))
+        _set_setting(conn, "import_at", stamp_at)
+        n = len(plan["warnings"])
+        log.info("Drive Input List applied: %s → %s", f["title"], label)
+        return stamp(f"applied {f['title']} → {label}"
+                     + (f" — {n} warning{'s' if n != 1 else ''}: " + "; ".join(plan["warnings"][:3]) if n else ""))
+    finally:
+        conn.close()
+
+
 _pco_thread = None
 _pco_thread_lock = threading.Lock()
 
@@ -2179,6 +2293,10 @@ def _pco_autosync_start(db_path: str) -> None:
                     _pco_autosync_once(db_path)
                 except Exception:
                     log.exception("Planning Center auto-sync failed")
+                try:
+                    _drive_sync_once(db_path)
+                except Exception:
+                    log.exception("Drive Input List sync failed")
                 time.sleep(PCO_SYNC_EVERY)
         _pco_thread = threading.Thread(target=loop, name="pco-sync", daemon=True)
         _pco_thread.start()
@@ -2548,7 +2666,8 @@ def _weekly_clear(db) -> None:
                   WHERE kind='tech' AND archived=0""")
     for table in ("patch_row", "iem_rf", "mymix_channel", "mymix_mixer"):
         db.execute(f"DELETE FROM {table}")
-    db.execute("DELETE FROM app_setting WHERE key='leader_person_id'")
+    db.execute("UPDATE slot SET manual=NULL")
+    db.execute("DELETE FROM app_setting WHERE key IN ('leader_person_id', 'band_packs', 'drive_applied')")
     db.execute("""INSERT INTO app_setting (key, value)
                   VALUES ('week_cleared_at', datetime('now'))
                   ON CONFLICT(key) DO UPDATE SET value=excluded.value""")
